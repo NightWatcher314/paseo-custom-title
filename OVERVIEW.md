@@ -1,0 +1,28 @@
+Generates workspace titles across all workspaces (including non-Git directories) using a customizable global prompt, while reusing the model configured in Paseo's Metadata Generation settings.
+
+## How it works
+
+When a workspace is created with an initial prompt, the plugin records the prompt in workspace metadata during `workspace.create.before` and places a non-blocking placeholder guard so Paseo's built-in title generator does not overwrite the custom title (while still letting worktrees auto-name their Git branches). In `workspace.create.after`, the plugin runs a single-turn hidden background agent (`background: true`, `autoArchive: true`, with a JSON output schema) using the provider and model resolved from Paseo's `metadataGeneration.providers` setting, then writes the resulting title back with `paseo.workspaces.ref(id).setTitle(...)`.
+
+When an empty workspace is created first and receives its first message later, `agent.turn.after` reads the first prompt from the agent timeline and fills in the workspace title if the workspace is still untitled.
+
+## Setup
+
+Requires Paseo 0.16.0 or later and at least one enabled provider on the daemon host. No separate API keys, accounts, or external tools are required. Configure your preferred model under Settings > Host > Metadata; in Manual mode the plugin uses that exact provider and model list, and in Automatic mode it matches Paseo's built-in fast-model order before falling back to an enabled default model.
+
+Open Settings > Plugins > Custom Title (or search for "Custom Title settings" in the Command Center) to edit the global title prompt, maximum length, and behavior toggles.
+
+## Settings and capabilities
+
+- Edit the global title style prompt and maximum title length (8 to 80 characters) directly from Paseo Settings, with instant effect and one-click reset to defaults.
+- View the currently resolved Metadata Generation mode and model directly inside the settings screen.
+- Toggle global title generation on or off at any time.
+- Optionally defer to repository-level `paseo.json` files that already define `metadataGeneration.title.instructions`.
+- Optionally auto-title empty workspaces after their first agent turn completes.
+- Regenerate the current workspace title on demand with `/retitle [optional hint]` in the composer or via the Command Center action.
+
+## Data access and limits
+
+To generate titles, the plugin sends workspace prompts (up to 3,000 characters), attachment filenames, and optional `/retitle` hints to the provider and model configured in Paseo's Metadata Generation settings via Paseo's native background agent API. When "Respect repository paseo.json" is enabled, the plugin performs read-only filesystem lookups upward from the workspace directory to check for a Git repository root `paseo.json`. Plugin settings are stored as host-scoped JSON through Paseo's plugin settings API. The plugin installs no external software and makes no direct third-party network requests outside Paseo.
+
+Limitations: this plugin customizes workspace titles only; commit messages, pull request drafts, and worktree branch names continue to use Paseo's built-in metadata generation and repository `paseo.json` settings. Because Paseo does not expose a hook to cancel built-in metadata generation, Paseo's built-in generator may still run in the background, though its title write is skipped when guarded by this plugin.

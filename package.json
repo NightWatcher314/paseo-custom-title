@@ -1,0 +1,36 @@
+{
+  "name": "paseo-custom-title",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Customize global workspace title prompts across all workspaces (including non-Git directories) using Paseo's Metadata Generation model.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NightWatcher314/paseo-custom-title"
+  },
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "LICENSE",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.17.4",
+    "@types/node": "^24.10.0",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}
