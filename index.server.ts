@@ -474,20 +474,11 @@ export default function contribute(server: PluginServerContext) {
 
     watcherStartPromise = (async () => {
       try {
-        const result = await paseo.workspaces.list({ subscribe: {} });
-        const entries =
-          (
-            result as {
-              workspaces?: WorkspaceLike[];
-              entries?: Array<{ workspace?: WorkspaceLike }>;
-            }
-          ).workspaces ??
-          (result as { entries?: Array<{ workspace?: WorkspaceLike }> }).entries
-            ?.map((e) => e.workspace)
-            .filter((w): w is WorkspaceLike => Boolean(w)) ??
-          [];
-
-        for (const ws of entries) {
+        const result = await paseo.workspaces.list({
+          page: { limit: 200 },
+          subscribe: {},
+        });
+        for (const ws of result.entries ?? []) {
           handleWorkspaceUpsert(paseo, ws, true);
         }
 
@@ -495,9 +486,8 @@ export default function contribute(server: PluginServerContext) {
         if (subscription) {
           subscription.subscribe({
             snapshot: (snap) => {
-              const snapList = (snap as { workspaces?: WorkspaceLike[] }).workspaces ?? [];
               knownWorkspaceIds.clear();
-              for (const ws of snapList) {
+              for (const ws of snap.entries ?? []) {
                 handleWorkspaceUpsert(paseo, ws, true);
               }
               broadcast({
@@ -523,6 +513,9 @@ export default function contribute(server: PluginServerContext) {
           });
           releaseWorkspaceWatcher = () => subscription.release();
         }
+        console.log(
+          `[paseo-custom-title] workspace watcher ready (${knownWorkspaceIds.size} workspaces)`,
+        );
       } catch (error) {
         console.warn("[paseo-custom-title] failed to start workspace watcher:", error);
         watcherStartPromise = null;
@@ -532,7 +525,9 @@ export default function contribute(server: PluginServerContext) {
     return watcherStartPromise;
   }
 
-  server.handle(workspaceWatchSub, async (_input, { paseo, push, signal }) => {
+  // Must stay synchronous (returning void, not a Promise): Paseo closes a plugin
+  // subscription as soon as a returned Promise settles.
+  server.handle(workspaceWatchSub, (_input, { paseo, push, signal }) => {
     const safePush = (event: WorkspaceWatchEvent) => {
       if (signal.aborted) {
         return;
@@ -549,14 +544,13 @@ export default function contribute(server: PluginServerContext) {
       { once: true },
     );
 
-    await ensureWorkspaceWatcher(paseo);
-    if (!signal.aborted) {
-      await push({
+    void ensureWorkspaceWatcher(paseo).then(() => {
+      safePush({
         type: "snapshot",
         workspaceIds: [...knownWorkspaceIds],
         inFlightIds: [...inFlightWorkspaces],
       });
-    }
+    });
   });
 
   server.addHook("workspace.create.before", async ({ request }) => {
