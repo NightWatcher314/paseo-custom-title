@@ -8,7 +8,6 @@ A Paseo plugin that lets you customize workspace title prompts globally across a
 - **Visual prompt editor in Paseo Settings**: Edit the custom title prompt, character limit (8-80), and behavior toggles directly inside **Settings > Plugins > Custom Title**.
 - **Works in non-Git directories and Git worktrees**: Guards against race overwrites from built-in workspace naming while preserving worktree branch auto-naming, and optionally defers to repository `paseo.json` title instructions when present.
 - **On-demand retitling (including existing/older workspaces)**:
-  - Click the Sparkles header button in any workspace header bar.
   - Rename any workspace to `/ai` (or `/ai <optional hint>`) from the native sidebar or any sidebar plugin.
   - Run `/retitle [optional hint]` in the composer or **Regenerate custom workspace title** in the Command Center (`Ctrl+K` / `Cmd+K`).
   - Optional zero-dependency soft-link for external plugins: write `paseo-custom-title.retitleRequest` (`{ at: Date.now(), agentId?, hint? }`) via `workspace.setMetadata(...)`.
