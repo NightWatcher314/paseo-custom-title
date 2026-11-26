@@ -1,5 +1,11 @@
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { modelStatusRpc, retitleWorkspaceRpc } from "./shared/contracts";
+import {
+  modelStatusRpc,
+  RETITLE_REQUEST_META_KEY,
+  retitleWorkspaceRpc,
+  workspaceWatchSub,
+  type WorkspaceWatchEvent,
+} from "./shared/contracts";
 import { defaultTitleSettings, titleSettings, type TitleSettingsValues } from "./shared/settings";
 import { resolveMetadataModels } from "./server/model-resolver";
 import {
@@ -8,6 +14,11 @@ import {
   hasRepoTitleInstructions,
   ZERO_WIDTH_GUARD,
 } from "./server/prompt";
+import {
+  parseRenameTrigger,
+  parseRetitleRequestMetadata,
+  pickPreferredWorkspaceAgents,
+} from "./server/retitle-trigger";
 import { generateCustomTitle, INTERNAL_META_KEY } from "./server/title-generator";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -19,6 +30,16 @@ interface PendingTitlePayload {
   sourceText: string;
   placeholderTitle: string | null;
   cwd: string;
+}
+
+interface WorkspaceLike {
+  id: string;
+  title?: string | null;
+  name?: string | null;
+  workspaceDirectory?: string | null;
+  archivedAt?: string | null;
+  background?: boolean;
+  metadata?: Record<string, unknown> | null;
 }
 
 function parsePendingPayload(value: unknown): PendingTitlePayload | null {
@@ -56,44 +77,160 @@ function extractAttachmentNames(firstAgentContext: unknown): string[] {
     .filter((name): name is string => typeof name === "string" && name.trim().length > 0);
 }
 
-async function readUserPromptFromAgent(paseo: PaseoApi, agentId: string): Promise<string | null> {
-  try {
-    const timeline = await paseo.agents.ref(agentId).timeline.refetch({
-      direction: "tail",
-      limit: 25,
-      wholeTurns: true,
-    });
-    const promptMessages: string[] = [];
-    for (const entry of timeline.entries ?? []) {
-      const item = entry.item as
-        | { type?: string; text?: string; agentMessage?: { text?: string } }
-        | undefined;
-      if (!item) {
-        continue;
-      }
-      if (item.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
-        promptMessages.push(item.text.trim());
-      } else if (
-        item.type === "tool_call" &&
-        typeof item.agentMessage?.text === "string" &&
-        item.agentMessage.text.trim()
-      ) {
-        promptMessages.push(item.agentMessage.text.trim());
-      }
-    }
-    if (promptMessages.length === 0) {
-      return null;
-    }
-    return promptMessages.slice(0, 3).join("\n\n").slice(0, 3000);
-  } catch (error) {
-    console.warn("[paseo-custom-title] failed to read agent timeline:", error);
+function stripGuardAndTrim(value: string | null | undefined): string | null {
+  if (typeof value !== "string") {
     return null;
   }
+  const cleaned = value.replace(/​/g, "").trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function extractUserMessagesFromTimeline(
+  entries: ReadonlyArray<{ item?: unknown }> | undefined,
+): string[] {
+  const promptMessages: string[] = [];
+  for (const entry of entries ?? []) {
+    const item = entry.item as
+      | { type?: string; text?: string; agentMessage?: { text?: string } }
+      | undefined;
+    if (!item) {
+      continue;
+    }
+    if (item.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
+      promptMessages.push(item.text.trim());
+    } else if (
+      item.type === "tool_call" &&
+      typeof item.agentMessage?.text === "string" &&
+      item.agentMessage.text.trim()
+    ) {
+      promptMessages.push(item.agentMessage.text.trim());
+    }
+  }
+  return promptMessages;
+}
+
+async function readUserPromptFromAgent(paseo: PaseoApi, agentId: string): Promise<string | null> {
+  const timelineHandle = paseo.agents.ref(agentId).timeline;
+  // Prefer the start of the conversation so long old sessions keep their original topic;
+  // fall back to tail if the leading slice has no user prompt items.
+  const attempts: Array<{ direction: "after" | "tail"; limit: number; wholeTurns?: boolean }> = [
+    { direction: "after", limit: 30 },
+    { direction: "tail", limit: 30, wholeTurns: true },
+  ];
+
+  for (const options of attempts) {
+    try {
+      const timeline = await timelineHandle.refetch(options);
+      const messages = extractUserMessagesFromTimeline(timeline.entries);
+      if (messages.length > 0) {
+        return messages.slice(0, 3).join("\n\n").slice(0, 3000);
+      }
+    } catch (error) {
+      console.warn(
+        `[paseo-custom-title] failed to read agent timeline (${options.direction}):`,
+        error,
+      );
+    }
+  }
+  return null;
+}
+
+async function resolveSourceTextForWorkspace(options: {
+  paseo: PaseoApi;
+  workspace: WorkspaceLike;
+  agentId?: string | null;
+  hint?: string | null;
+  fallbackTitle?: string | null;
+}): Promise<string | null> {
+  const { paseo, workspace, agentId, hint, fallbackTitle } = options;
+
+  if (agentId) {
+    const direct = await readUserPromptFromAgent(paseo, agentId);
+    if (direct) {
+      return direct;
+    }
+  }
+
+  const agentsResult = await paseo.agents
+    .list({ filter: { includeArchived: true }, page: { limit: 200 } })
+    .catch(() => paseo.agents.list().catch(() => null));
+
+  const rankedAgents = pickPreferredWorkspaceAgents(
+    (agentsResult?.entries ?? []).map((entry) => entry.agent),
+    workspace.id,
+    INTERNAL_META_KEY,
+  );
+
+  for (const candidate of rankedAgents) {
+    if (candidate.id === agentId) {
+      continue;
+    }
+    const text = await readUserPromptFromAgent(paseo, candidate.id);
+    if (text) {
+      return text;
+    }
+  }
+
+  for (const candidate of rankedAgents) {
+    const candidateTitle = stripGuardAndTrim(candidate.title);
+    if (candidateTitle && !parseRenameTrigger(candidateTitle).matched) {
+      return candidateTitle;
+    }
+  }
+
+  const trimmedHint = hint?.trim();
+  if (trimmedHint) {
+    return trimmedHint;
+  }
+
+  const cleanFallback = stripGuardAndTrim(fallbackTitle);
+  if (cleanFallback && !parseRenameTrigger(cleanFallback).matched) {
+    return cleanFallback;
+  }
+
+  const cleanWorkspaceTitle = stripGuardAndTrim(workspace.title);
+  if (cleanWorkspaceTitle && !parseRenameTrigger(cleanWorkspaceTitle).matched) {
+    return cleanWorkspaceTitle;
+  }
+
+  const cleanWorkspaceName = stripGuardAndTrim(workspace.name);
+  if (cleanWorkspaceName && !parseRenameTrigger(cleanWorkspaceName).matched) {
+    return cleanWorkspaceName;
+  }
+
+  return null;
 }
 
 export default function contribute(server: PluginServerContext) {
   const settingsHandle = server.registerSettings(titleSettings);
   const inFlightWorkspaces = new Set<string>();
+  const knownWorkspaceIds = new Set<string>();
+  const lastNonTriggerTitle = new Map<string, string | null>();
+  const handledRequestNonces = new Map<string, string>();
+  const subscribers = new Set<(event: WorkspaceWatchEvent) => void>();
+
+  let watcherStartPromise: Promise<void> | null = null;
+  let releaseWorkspaceWatcher: (() => Promise<void>) | null = null;
+  let disposed = false;
+
+  function broadcast(event: WorkspaceWatchEvent): void {
+    for (const push of subscribers) {
+      try {
+        push(event);
+      } catch {
+        // Ignore closed subscriber errors
+      }
+    }
+  }
+
+  function setInFlight(workspaceId: string, active: boolean): void {
+    if (active) {
+      inFlightWorkspaces.add(workspaceId);
+    } else {
+      inFlightWorkspaces.delete(workspaceId);
+    }
+    broadcast({ type: "status", workspaceId, inFlight: active });
+  }
 
   async function readCurrentSettings(): Promise<TitleSettingsValues> {
     try {
@@ -113,6 +250,7 @@ export default function contribute(server: PluginServerContext) {
     cwd: string;
     sourceText: string;
     placeholderTitle?: string | null;
+    restoreTitleOnError?: string | null;
     forceOverwrite?: boolean;
     hint?: string | null;
     clearPending?: boolean;
@@ -123,6 +261,7 @@ export default function contribute(server: PluginServerContext) {
       cwd,
       sourceText,
       placeholderTitle = null,
+      restoreTitleOnError = undefined,
       forceOverwrite = false,
       hint = null,
       clearPending = false,
@@ -131,7 +270,7 @@ export default function contribute(server: PluginServerContext) {
     if (inFlightWorkspaces.has(workspaceId)) {
       return { title: null, provider: null, error: "Title generation already in progress." };
     }
-    inFlightWorkspaces.add(workspaceId);
+    setInFlight(workspaceId, true);
 
     try {
       const cfg = await readCurrentSettings();
@@ -146,11 +285,12 @@ export default function contribute(server: PluginServerContext) {
       const wsRef = paseo.workspaces.ref(workspaceId);
 
       if (!result.title) {
-        // Restore readable title if we had appended ZERO_WIDTH_GUARD
-        if (placeholderTitle && placeholderTitle.endsWith(ZERO_WIDTH_GUARD)) {
+        if (restoreTitleOnError !== undefined) {
+          await wsRef.setTitle(restoreTitleOnError).catch(() => {});
+        } else if (placeholderTitle && placeholderTitle.endsWith(ZERO_WIDTH_GUARD)) {
           const current = await wsRef.refresh().catch(() => null);
           if ((current?.title ?? current?.name) === placeholderTitle) {
-            const cleanFallback = placeholderTitle.replace(/​/g, "").trim();
+            const cleanFallback = stripGuardAndTrim(placeholderTitle);
             if (cleanFallback) {
               await wsRef.setTitle(cleanFallback).catch(() => {});
             }
@@ -181,6 +321,7 @@ export default function contribute(server: PluginServerContext) {
       }
 
       await wsRef.setTitle(result.title);
+      lastNonTriggerTitle.set(workspaceId, result.title);
       await wsRef
         .setMetadata({
           ...(clearPending ? { [PENDING_META_KEY]: null } : {}),
@@ -193,9 +334,230 @@ export default function contribute(server: PluginServerContext) {
       );
       return result;
     } finally {
-      inFlightWorkspaces.delete(workspaceId);
+      setInFlight(workspaceId, false);
     }
   }
+
+  async function retitleWorkspaceById(options: {
+    paseo: PaseoApi;
+    workspaceId: string;
+    agentId?: string | null;
+    hint?: string | null;
+    restoreTitleOnError?: string | null;
+  }): Promise<{ title: string | null; provider: string | null; error: string | null }> {
+    const { paseo, workspaceId, agentId, hint, restoreTitleOnError } = options;
+    const wsRef = paseo.workspaces.ref(workspaceId);
+    const workspace = await wsRef.refresh().catch(() => null);
+    if (!workspace) {
+      return { title: null, provider: null, error: "Workspace not found." };
+    }
+
+    const cwd = workspace.workspaceDirectory;
+    if (!cwd) {
+      if (restoreTitleOnError !== undefined) {
+        await wsRef.setTitle(restoreTitleOnError).catch(() => {});
+      }
+      return { title: null, provider: null, error: "Workspace directory is unavailable." };
+    }
+
+    const sourceText = await resolveSourceTextForWorkspace({
+      paseo,
+      workspace,
+      agentId,
+      hint,
+      fallbackTitle: restoreTitleOnError ?? lastNonTriggerTitle.get(workspaceId) ?? null,
+    });
+
+    if (!sourceText) {
+      if (restoreTitleOnError !== undefined) {
+        await wsRef.setTitle(restoreTitleOnError).catch(() => {});
+      }
+      return {
+        title: null,
+        provider: null,
+        error: "No conversation message found in this workspace. Pass a hint like: /retitle 修复鉴权",
+      };
+    }
+
+    return runAndApplyTitle({
+      paseo,
+      workspaceId,
+      cwd,
+      sourceText,
+      restoreTitleOnError,
+      forceOverwrite: true,
+      hint: hint ?? null,
+    });
+  }
+
+  function handleWorkspaceUpsert(
+    paseo: PaseoApi,
+    workspace: WorkspaceLike,
+    isSnapshot: boolean,
+  ): void {
+    if (workspace.background || workspace.metadata?.[INTERNAL_META_KEY]) {
+      return;
+    }
+
+    if (workspace.archivedAt) {
+      if (knownWorkspaceIds.delete(workspace.id)) {
+        broadcast({ type: "remove", workspaceId: workspace.id });
+      }
+      lastNonTriggerTitle.delete(workspace.id);
+      handledRequestNonces.delete(workspace.id);
+      return;
+    }
+
+    const wasKnown = knownWorkspaceIds.has(workspace.id);
+    knownWorkspaceIds.add(workspace.id);
+    if (!wasKnown && !isSnapshot) {
+      broadcast({ type: "upsert", workspaceId: workspace.id });
+    }
+
+    const reqSignal = parseRetitleRequestMetadata(workspace.metadata?.[RETITLE_REQUEST_META_KEY]);
+    const renameTrigger = parseRenameTrigger(workspace.title);
+
+    if (isSnapshot) {
+      // Seed state on initial snapshot so stale metadata/titles from before restart never auto-fire.
+      if (reqSignal) {
+        handledRequestNonces.set(workspace.id, reqSignal.nonce);
+      }
+      if (!renameTrigger.matched) {
+        lastNonTriggerTitle.set(workspace.id, stripGuardAndTrim(workspace.title));
+      }
+      return;
+    }
+
+    if (!renameTrigger.matched) {
+      lastNonTriggerTitle.set(workspace.id, stripGuardAndTrim(workspace.title));
+    }
+
+    // Trigger 1: Zero-dependency soft-link via workspace.metadata["paseo-custom-title.retitleRequest"]
+    if (reqSignal && handledRequestNonces.get(workspace.id) !== reqSignal.nonce) {
+      handledRequestNonces.set(workspace.id, reqSignal.nonce);
+      void paseo.workspaces
+        .ref(workspace.id)
+        .setMetadata({ [RETITLE_REQUEST_META_KEY]: null })
+        .catch(() => {});
+      void retitleWorkspaceById({
+        paseo,
+        workspaceId: workspace.id,
+        agentId: reqSignal.agentId,
+        hint: reqSignal.hint,
+      }).catch((error) => {
+        console.error("[paseo-custom-title] metadata retitleRequest error:", error);
+      });
+      return;
+    }
+
+    // Trigger 2: Universal rename-dialog trigger (`/ai` or `/ai <hint>`)
+    if (renameTrigger.matched && !inFlightWorkspaces.has(workspace.id)) {
+      const previousTitle = lastNonTriggerTitle.get(workspace.id) ?? null;
+      void retitleWorkspaceById({
+        paseo,
+        workspaceId: workspace.id,
+        hint: renameTrigger.hint,
+        restoreTitleOnError: previousTitle,
+      }).catch((error) => {
+        console.error("[paseo-custom-title] rename trigger error:", error);
+      });
+    }
+  }
+
+  async function ensureWorkspaceWatcher(paseo: PaseoApi): Promise<void> {
+    if (disposed) {
+      return;
+    }
+    if (watcherStartPromise) {
+      return watcherStartPromise;
+    }
+
+    watcherStartPromise = (async () => {
+      try {
+        const result = await paseo.workspaces.list({ subscribe: {} });
+        const entries =
+          (
+            result as {
+              workspaces?: WorkspaceLike[];
+              entries?: Array<{ workspace?: WorkspaceLike }>;
+            }
+          ).workspaces ??
+          (result as { entries?: Array<{ workspace?: WorkspaceLike }> }).entries
+            ?.map((e) => e.workspace)
+            .filter((w): w is WorkspaceLike => Boolean(w)) ??
+          [];
+
+        for (const ws of entries) {
+          handleWorkspaceUpsert(paseo, ws, true);
+        }
+
+        const subscription = result.subscription;
+        if (subscription) {
+          subscription.subscribe({
+            snapshot: (snap) => {
+              const snapList = (snap as { workspaces?: WorkspaceLike[] }).workspaces ?? [];
+              knownWorkspaceIds.clear();
+              for (const ws of snapList) {
+                handleWorkspaceUpsert(paseo, ws, true);
+              }
+              broadcast({
+                type: "snapshot",
+                workspaceIds: [...knownWorkspaceIds],
+                inFlightIds: [...inFlightWorkspaces],
+              });
+            },
+            update: (message) => {
+              if (message.type !== "workspace_update") {
+                return;
+              }
+              if (message.payload.kind === "remove") {
+                const removedId = message.payload.id;
+                knownWorkspaceIds.delete(removedId);
+                lastNonTriggerTitle.delete(removedId);
+                handledRequestNonces.delete(removedId);
+                broadcast({ type: "remove", workspaceId: removedId });
+              } else if (message.payload.kind === "upsert") {
+                handleWorkspaceUpsert(paseo, message.payload.workspace, false);
+              }
+            },
+          });
+          releaseWorkspaceWatcher = () => subscription.release();
+        }
+      } catch (error) {
+        console.warn("[paseo-custom-title] failed to start workspace watcher:", error);
+        watcherStartPromise = null;
+      }
+    })();
+
+    return watcherStartPromise;
+  }
+
+  server.handle(workspaceWatchSub, async (_input, { paseo, push, signal }) => {
+    const safePush = (event: WorkspaceWatchEvent) => {
+      if (signal.aborted) {
+        return;
+      }
+      void push(event).catch(() => {});
+    };
+
+    subscribers.add(safePush);
+    signal.addEventListener(
+      "abort",
+      () => {
+        subscribers.delete(safePush);
+      },
+      { once: true },
+    );
+
+    await ensureWorkspaceWatcher(paseo);
+    if (!signal.aborted) {
+      await push({
+        type: "snapshot",
+        workspaceIds: [...knownWorkspaceIds],
+        inFlightIds: [...inFlightWorkspaces],
+      });
+    }
+  });
 
   server.addHook("workspace.create.before", async ({ request }) => {
     const cfg = await readCurrentSettings();
@@ -247,6 +609,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.addHook("workspace.create.after", async ({ workspace }, { paseo }) => {
+    void ensureWorkspaceWatcher(paseo);
     if (workspace.metadata?.[INTERNAL_META_KEY]) {
       return;
     }
@@ -272,6 +635,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.addHook("agent.turn.after", async ({ agent }, { paseo }) => {
+    void ensureWorkspaceWatcher(paseo);
     const cfg = await readCurrentSettings();
     if (!cfg.enabled || !cfg.autoNameEmptyWorkspace) {
       return;
@@ -334,61 +698,17 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(retitleWorkspaceRpc, async (input, { paseo }) => {
-    const wsRef = paseo.workspaces.ref(input.workspaceId);
-    const workspace = await wsRef.refresh().catch(() => null);
-    if (!workspace) {
-      return { title: null, provider: null, error: "Workspace not found." };
-    }
-
-    const cwd = workspace.workspaceDirectory;
-    if (!cwd) {
-      return { title: null, provider: null, error: "Workspace directory is unavailable." };
-    }
-
-    let sourceText: string | null = null;
-    if (input.agentId) {
-      sourceText = await readUserPromptFromAgent(paseo, input.agentId);
-    }
-
-    if (!sourceText) {
-      const agentsResult = await paseo.agents.list().catch(() => null);
-      const workspaceAgents = (agentsResult?.entries ?? [])
-        .map((entry) => entry.agent)
-        .filter((a) => a.workspaceId === input.workspaceId && !a.background);
-      for (const candidate of workspaceAgents) {
-        const text = await readUserPromptFromAgent(paseo, candidate.id);
-        if (text) {
-          sourceText = text;
-          break;
-        }
-      }
-    }
-
-    if (!sourceText && input.hint?.trim()) {
-      sourceText = input.hint.trim();
-    } else if (!sourceText && workspace.name?.trim()) {
-      sourceText = workspace.name.trim();
-    }
-
-    if (!sourceText) {
-      return {
-        title: null,
-        provider: null,
-        error: "No conversation message found in this workspace. Pass a hint like: /retitle 修复鉴权",
-      };
-    }
-
-    return runAndApplyTitle({
+    void ensureWorkspaceWatcher(paseo);
+    return retitleWorkspaceById({
       paseo,
       workspaceId: input.workspaceId,
-      cwd,
-      sourceText,
-      forceOverwrite: true,
+      agentId: input.agentId ?? null,
       hint: input.hint ?? null,
     });
   });
 
   server.handle(modelStatusRpc, async (input, { paseo }) => {
+    void ensureWorkspaceWatcher(paseo);
     try {
       const resolved = await resolveMetadataModels(paseo, input.cwd);
       return {
@@ -409,7 +729,13 @@ export default function contribute(server: PluginServerContext) {
     }
   });
 
-  return () => {
+  return async () => {
+    disposed = true;
+    subscribers.clear();
     inFlightWorkspaces.clear();
+    knownWorkspaceIds.clear();
+    lastNonTriggerTitle.clear();
+    handledRequestNonces.clear();
+    await releaseWorkspaceWatcher?.().catch(() => {});
   };
 }

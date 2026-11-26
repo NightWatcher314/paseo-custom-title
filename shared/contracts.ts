@@ -1,5 +1,8 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+
+export const RETITLE_REQUEST_META_KEY = "paseo-custom-title.retitleRequest";
+export const RETITLE_TRIGGER_KEYWORD = "/ai";
 
 export const retitleWorkspaceRpc = defineRpc({
   name: "custom-title.retitle",
@@ -31,4 +34,33 @@ export const modelStatusRpc = defineRpc({
     ),
     error: z.string().nullable(),
   }),
+});
+
+export const workspaceWatchEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("snapshot"),
+    workspaceIds: z.array(z.string()),
+    inFlightIds: z.array(z.string()),
+  }),
+  z.object({
+    type: z.literal("upsert"),
+    workspaceId: z.string(),
+  }),
+  z.object({
+    type: z.literal("remove"),
+    workspaceId: z.string(),
+  }),
+  z.object({
+    type: z.literal("status"),
+    workspaceId: z.string(),
+    inFlight: z.boolean(),
+  }),
+]);
+
+export type WorkspaceWatchEvent = z.output<typeof workspaceWatchEventSchema>;
+
+export const workspaceWatchSub = defineSubscription({
+  name: "custom-title.watch-workspaces",
+  input: z.object({}),
+  event: workspaceWatchEventSchema,
 });

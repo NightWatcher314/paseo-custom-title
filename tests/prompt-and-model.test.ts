@@ -12,6 +12,11 @@ import {
   parseGeneratedTitle,
   ZERO_WIDTH_GUARD,
 } from "../server/prompt";
+import {
+  parseRenameTrigger,
+  parseRetitleRequestMetadata,
+  pickPreferredWorkspaceAgents,
+} from "../server/retitle-trigger";
 
 test("deriveProvisionalTitle takes first non-empty line and clamps to 60 chars", () => {
   assert.equal(deriveProvisionalTitle("\n  \n  修复   登录鉴权 bug \n第二行"), "修复 登录鉴权 bug");
@@ -126,4 +131,77 @@ test("hasRepoTitleInstructions detects repo paseo.json and returns false for non
   } finally {
     await rm(base, { recursive: true, force: true });
   }
+});
+
+test("parseRenameTrigger matches /ai and /ai <hint> without false positives", () => {
+  assert.deepEqual(parseRenameTrigger("/ai"), { matched: true, hint: null });
+  assert.deepEqual(parseRenameTrigger("  /AI  "), { matched: true, hint: null });
+  assert.deepEqual(parseRenameTrigger("/ai 突出证书续期"), {
+    matched: true,
+    hint: "突出证书续期",
+  });
+  assert.deepEqual(parseRenameTrigger("/airbnb"), { matched: false, hint: null });
+  assert.deepEqual(parseRenameTrigger("修复登录"), { matched: false, hint: null });
+  assert.deepEqual(parseRenameTrigger(null), { matched: false, hint: null });
+});
+
+test("parseRetitleRequestMetadata parses object and scalar nonces", () => {
+  assert.deepEqual(
+    parseRetitleRequestMetadata({ at: 1764160000, hint: "聚焦权限", agentId: "ag_1" }),
+    { nonce: "1764160000", hint: "聚焦权限", agentId: "ag_1" },
+  );
+  assert.deepEqual(parseRetitleRequestMetadata("2026-11-26T14:00:00Z"), {
+    nonce: "2026-11-26T14:00:00Z",
+    hint: null,
+    agentId: null,
+  });
+  assert.equal(parseRetitleRequestMetadata({}), null);
+  assert.equal(parseRetitleRequestMetadata(null), null);
+});
+
+test("pickPreferredWorkspaceAgents prioritizes active root agents and includes archived fallback", () => {
+  const ranked = pickPreferredWorkspaceAgents(
+    [
+      {
+        id: "ag_bg",
+        workspaceId: "ws_1",
+        background: true,
+        updatedAt: "2026-11-26T12:00:00Z",
+      },
+      {
+        id: "ag_internal",
+        workspaceId: "ws_1",
+        metadata: { "paseo-custom-title.internal": true },
+        updatedAt: "2026-11-26T12:00:00Z",
+      },
+      {
+        id: "ag_archived_root",
+        workspaceId: "ws_1",
+        archivedAt: "2026-11-26T11:00:00Z",
+        updatedAt: "2026-11-26T11:00:00Z",
+      },
+      {
+        id: "ag_active_child",
+        workspaceId: "ws_1",
+        parentAgentId: "ag_active_root",
+        updatedAt: "2026-11-26T12:05:00Z",
+      },
+      {
+        id: "ag_active_root",
+        workspaceId: "ws_1",
+        updatedAt: "2026-11-26T10:00:00Z",
+      },
+      {
+        id: "ag_other_ws",
+        workspaceId: "ws_2",
+        updatedAt: "2026-11-26T13:00:00Z",
+      },
+    ],
+    "ws_1",
+    "paseo-custom-title.internal",
+  );
+  assert.deepEqual(
+    ranked.map((a) => a.id),
+    ["ag_active_root", "ag_active_child", "ag_archived_root"],
+  );
 });

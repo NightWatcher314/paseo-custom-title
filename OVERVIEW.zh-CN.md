@@ -19,7 +19,7 @@
 - 随时开启或关闭全局自定义标题。
 - 可选优先尊重仓库根目录 `paseo.json` 中已配置的 `metadataGeneration.title.instructions`。
 - 可选为空工作区在首轮对话结束后自动补生成标题。
-- 支持在输入框运行 `/retitle [可选补充提示]` 或通过 Command Center 随时重新生成当前工作区标题。
+- 支持随时重新生成任意工作区（含老会话）标题：点击工作区顶栏 Sparkles 按钮、在重命名弹窗输入 `/ai`（或 `/ai <补充提示>`）、在输入框运行 `/retitle [可选补充提示]`、通过 Command Center 触发，或由其他插件写入 `paseo-custom-title.retitleRequest` 工作区 metadata 信号触发。
 
 ## 数据访问与限制
 

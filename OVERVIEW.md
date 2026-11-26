@@ -19,7 +19,7 @@ Open Settings > Plugins > Custom Title (or search for "Custom Title settings" in
 - Toggle global title generation on or off at any time.
 - Optionally defer to repository-level `paseo.json` files that already define `metadataGeneration.title.instructions`.
 - Optionally auto-title empty workspaces after their first agent turn completes.
-- Regenerate the current workspace title on demand with `/retitle [optional hint]` in the composer or via the Command Center action.
+- Regenerate any workspace title on demand (including older sessions): click the Sparkles header button, rename a workspace to `/ai` (or `/ai <optional hint>`), run `/retitle [optional hint]` in the composer, trigger the Command Center action, or send a `paseo-custom-title.retitleRequest` workspace metadata signal from another plugin.
 
 ## Data access and limits
 
