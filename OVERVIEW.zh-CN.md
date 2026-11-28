@@ -10,7 +10,7 @@
 
 需要 Paseo 0.16.0 或更高版本，且主机上至少有一个已启用的 Provider。无需单独配置 API Key、账号或外部工具。插件直接复用「设置 > 主机 > 元数据」里的模型配置：手动模式严格按所选列表执行，自动模式按 Paseo 内置轻量模型顺序匹配并回退到已启用的默认模型。
 
-在「设置 > 插件 > 自定义标题」（或在 Command Center 中搜索 "Custom Title settings"）即可在线修改全局标题提示词、最大字符数与开关。
+在「设置 > 插件 > Custom Title」（或在 Command Center 中搜索 "Custom Title settings"）即可在线修改全局标题提示词、最大字符数与开关。
 
 ## 设置与功能
 

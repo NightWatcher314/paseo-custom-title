@@ -1,6 +1,6 @@
 {
   "name": "paseo-custom-title",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Customize global workspace title prompts across all workspaces (including non-Git directories) using Paseo's Metadata Generation model.",
   "license": "MIT",

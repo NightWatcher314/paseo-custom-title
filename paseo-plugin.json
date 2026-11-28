@@ -4,7 +4,6 @@
   "description": "Customize global workspace title prompts across all workspaces, including non-Git directories, reusing Paseo's Metadata Generation model.",
   "translations": {
     "zh-CN": {
-      "name": "自定义标题",
       "description": "全局自定义工作区标题提示词（支持非 Git 目录），自动复用 Paseo 元数据生成模型，支持 /retitle 手动重生成。"
     }
   },
