@@ -22,6 +22,11 @@ import {
   parseRetitleRequestMetadata,
   pickPreferredWorkspaceAgents,
 } from "./server/retitle-trigger";
+import {
+  readLeadingUserPrompt,
+  readRecentFocusSource,
+  type TimelineFetch,
+} from "./server/source";
 import { generateCustomTitle, INTERNAL_META_KEY } from "./server/title-generator";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -88,90 +93,17 @@ function stripGuardAndTrim(value: string | null | undefined): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
-function extractUserMessagesFromTimeline(
-  entries: ReadonlyArray<{ item?: unknown }> | undefined,
-): string[] {
-  const promptMessages: string[] = [];
-  for (const entry of entries ?? []) {
-    const item = entry.item as
-      | { type?: string; text?: string; agentMessage?: { text?: string } }
-      | undefined;
-    if (!item) {
-      continue;
-    }
-    // tool_call entries with agentMessage carry the prompt a parent agent sent to this one.
-    if (item.type === "user_message" && typeof item.text === "string") {
-      promptMessages.push(...expandUserMessage(item.text));
-    } else if (item.type === "tool_call" && typeof item.agentMessage?.text === "string") {
-      promptMessages.push(...expandUserMessage(item.agentMessage.text));
-    }
-  }
-  return promptMessages;
+function agentTimelineFetch(paseo: PaseoApi, agentId: string): TimelineFetch {
+  const timeline = paseo.agents.ref(agentId).timeline;
+  return (options) => timeline.refetch(options);
 }
 
-async function readUserPromptFromAgent(paseo: PaseoApi, agentId: string): Promise<string | null> {
-  const timelineHandle = paseo.agents.ref(agentId).timeline;
-  // Prefer the start of the conversation so long old sessions keep their original topic;
-  // fall back to tail if the leading slice has no user prompt items.
-  const attempts: Array<{ direction: "after" | "tail"; limit: number; wholeTurns?: boolean }> = [
-    { direction: "after", limit: 30 },
-    { direction: "tail", limit: 30, wholeTurns: true },
-  ];
-
-  for (const options of attempts) {
-    try {
-      const timeline = await timelineHandle.refetch(options);
-      const messages = extractUserMessagesFromTimeline(timeline.entries);
-      if (messages.length > 0) {
-        return messages.slice(0, 3).join("\n\n").slice(0, 3000);
-      }
-    } catch (error) {
-      console.warn(
-        `[paseo-custom-title] failed to read agent timeline (${options.direction}):`,
-        error,
-      );
-    }
-  }
-  return null;
+function readUserPromptFromAgent(paseo: PaseoApi, agentId: string): Promise<string | null> {
+  return readLeadingUserPrompt(agentTimelineFetch(paseo, agentId));
 }
 
-/**
- * Retitle source that favors where the conversation is now: the first user message
- * as background plus the latest user messages from the tail turns.
- */
-async function readRecentFocusSourceFromAgent(
-  paseo: PaseoApi,
-  agentId: string,
-): Promise<string | null> {
-  const timelineHandle = paseo.agents.ref(agentId).timeline;
-  const readMessages = async (options: {
-    direction: "after" | "tail";
-    limit: number;
-    wholeTurns?: boolean;
-  }): Promise<string[]> => {
-    try {
-      const timeline = await timelineHandle.refetch(options);
-      return extractUserMessagesFromTimeline(timeline.entries);
-    } catch (error) {
-      console.warn(
-        `[paseo-custom-title] failed to read agent timeline (${options.direction}):`,
-        error,
-      );
-      return [];
-    }
-  };
-
-  const [head, tail] = await Promise.all([
-    readMessages({ direction: "after", limit: 30 }),
-    readMessages({ direction: "tail", limit: 12, wholeTurns: true }),
-  ]);
-  const first = head[0] ?? tail[0];
-  if (!first) {
-    return null;
-  }
-  // Drop the tail copy of the first message when the conversation is short.
-  const recent = tail[0] === first ? tail.slice(1) : tail;
-  return buildRecentFocusSource([first, ...recent]);
+function readRecentFocusSourceFromAgent(paseo: PaseoApi, agentId: string): Promise<string | null> {
+  return readRecentFocusSource(agentTimelineFetch(paseo, agentId));
 }
 
 async function resolveSourceTextForWorkspace(options: {
