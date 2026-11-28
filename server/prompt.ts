@@ -42,6 +42,77 @@ const MAX_RECENT_FOCUS_MESSAGES = 4;
 const ACK_MESSAGE_PATTERN =
   /^(?:继续|好的?|行|可以|嗯+|对|是的?|没问题|收到|确认|同意|开始|ok(?:ay)?|yes|y|yep|sure|go(?:on)?|continue|proceed|lgtm|thanks?|thx|谢谢)+(?:的|吧|啊|呀|了|呢)?$/i;
 
+/** Daemon/automation pokes that carry no topic, e.g. Paseo's resume nudge. */
+const AUTOMATION_MESSAGE_PATTERN =
+  /^(?:resume working|please continue|continue working|keep going|继续工作|继续执行)[.。!！]?$/i;
+const HANDOFF_OPEN_TAG = "<chat-history-summary>";
+const HANDOFF_CLOSE_TAG = "</chat-history-summary>";
+const HANDOFF_ENTRY_PATTERN = /^\[[A-Z][A-Za-z ]*\] ?/;
+
+/** Strip a leading slash command token; keep its arguments as the message. */
+function stripSlashCommand(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/")) {
+    return trimmed;
+  }
+  return trimmed.replace(/^\/\S*\s*/, "").trim();
+}
+
+function extractHandoffUserMessages(summary: string): string[] {
+  const messages: string[] = [];
+  let current: string[] | null = null;
+  for (const line of summary.split(/\r?\n/)) {
+    if (HANDOFF_ENTRY_PATTERN.test(line)) {
+      if (current) {
+        messages.push(current.join("\n"));
+      }
+      current = line.startsWith("[User]") ? [line.replace(HANDOFF_ENTRY_PATTERN, "")] : null;
+    } else if (current) {
+      current.push(line);
+    }
+  }
+  if (current) {
+    messages.push(current.join("\n"));
+  }
+  return messages;
+}
+
+/**
+ * Turn one raw user message into the topic-bearing messages it contains.
+ * - Paseo handoff blocks (`<chat-history-summary>`) expand into their `[User]` entries
+ *   followed by the text after the block.
+ * - Slash commands keep only their arguments (`/compact` alone yields nothing).
+ * - Automation pokes such as `Resume working.` yield nothing.
+ */
+export function expandUserMessage(text: string): string[] {
+  const trimmed = text?.trim() ?? "";
+  if (!trimmed) {
+    return [];
+  }
+  let parts: string[];
+  const open = trimmed.indexOf(HANDOFF_OPEN_TAG);
+  if (open >= 0) {
+    const closeAt = trimmed.indexOf(HANDOFF_CLOSE_TAG, open);
+    const inner =
+      closeAt >= 0
+        ? trimmed.slice(open + HANDOFF_OPEN_TAG.length, closeAt)
+        : trimmed.slice(open + HANDOFF_OPEN_TAG.length);
+    const trailing = closeAt >= 0 ? trimmed.slice(closeAt + HANDOFF_CLOSE_TAG.length) : "";
+    parts = [trimmed.slice(0, open), ...extractHandoffUserMessages(inner), trailing];
+  } else {
+    parts = [trimmed];
+  }
+  return parts
+    .map(stripSlashCommand)
+    .filter((part) => part.length > 0 && !AUTOMATION_MESSAGE_PATTERN.test(part));
+}
+
+/** Titles that only echo a placeholder (slash command, handoff block, automation poke). */
+export function isPlaceholderTitle(title: string | null | undefined): boolean {
+  const trimmed = title?.replace(/\u200b/g, "").trim() ?? "";
+  return !trimmed || trimmed.startsWith(HANDOFF_OPEN_TAG) || expandUserMessage(trimmed).length === 0;
+}
+
 /**
  * True for acknowledgement-style messages ("继续", "ok 的", "go on") and slash
  * commands that carry no topic signal for a title.
@@ -65,7 +136,9 @@ export function buildRecentFocusSource(messages: readonly string[]): string | nu
   if (cleaned.length === 0) {
     return null;
   }
-  const [original, ...rest] = cleaned;
+  const originalIndex = Math.max(0, cleaned.findIndex((m) => !isLowSignalMessage(m)));
+  const original = cleaned[originalIndex];
+  const rest = cleaned.slice(originalIndex + 1);
   const recent = rest.filter((m) => !isLowSignalMessage(m)).slice(-MAX_RECENT_FOCUS_MESSAGES);
   if (recent.length === 0) {
     return original.slice(0, MAX_SOURCE_PROMPT_CHARS);
@@ -138,11 +211,24 @@ function cleanTitleCandidate(raw: string, maxLength: number): string | null {
     return null;
   }
 
+  text = text.replace(/[。．.]+$/, "").trim();
+
   if (text.length > maxLength) {
-    text = text.slice(0, maxLength).trim();
+    text = truncateAtBoundary(text, maxLength);
   }
 
   return text.length > 0 ? text : null;
+}
+
+/** Cut to maxLength, preferring the last space/separator so words and identifiers stay whole. */
+function truncateAtBoundary(text: string, maxLength: number): string {
+  const hard = text.slice(0, maxLength);
+  const boundary = Math.max(
+    hard.lastIndexOf(" "),
+    ...["，", "、", "；", "：", ",", ";", "/", "·"].map((sep) => hard.lastIndexOf(sep)),
+  );
+  const cut = boundary >= Math.ceil(maxLength * 0.6) ? hard.slice(0, boundary) : hard;
+  return cut.replace(/[\s，、；：,;/·:-]+$/, "").trim();
 }
 
 function tryExtractTitleFromJson(candidate: string): string | null {

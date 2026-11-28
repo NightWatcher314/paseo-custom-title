@@ -9,7 +9,9 @@ import {
   buildSourceText,
   buildTitlePrompt,
   deriveProvisionalTitle,
+  expandUserMessage,
   hasRepoTitleInstructions,
+  isPlaceholderTitle,
   isLowSignalMessage,
   parseGeneratedTitle,
   ZERO_WIDTH_GUARD,
@@ -258,4 +260,58 @@ test("title settings migrate the legacy default prompt and keep custom prompts",
   );
   assert.equal(titleSettingsSchema.parse({ promptInstructions: "自定义风格" }).promptInstructions, "自定义风格");
   assert.ok(DEFAULT_TITLE_INSTRUCTIONS.length <= 2000);
+});
+
+test("expandUserMessage drops automation pokes and bare slash commands, keeps command args", () => {
+  assert.deepEqual(expandUserMessage("Resume working."), []);
+  assert.deepEqual(expandUserMessage("  /compact  "), []);
+  assert.deepEqual(expandUserMessage("/asd-ste100 按照这个方案解释一下"), ["按照这个方案解释一下"]);
+  assert.deepEqual(expandUserMessage("修复登录鉴权"), ["修复登录鉴权"]);
+  assert.deepEqual(expandUserMessage(""), []);
+});
+
+test("expandUserMessage unpacks handoff summaries into user entries plus trailing text", () => {
+  const handoff = [
+    "<chat-history-summary>",
+    "Chat history from a previous Paseo agent.",
+    "Source agent: 侧边栏嵌套规则",
+    "",
+    "[User] 侧边栏插件的嵌套规则是怎样的？",
+    "第二行补充",
+    "[Shell] ls ~/.paseo",
+    "[Assistant] 树逻辑在 shared/tree.ts。",
+    "[User] /compact",
+    "[User] 那改成按 workspace 分组吧",
+    "[Assistant] 好的。",
+    "</chat-history-summary>",
+    "",
+    "继续讨论多 type workspace 的侧栏逻辑",
+  ].join("\n");
+  assert.deepEqual(expandUserMessage(handoff), [
+    "侧边栏插件的嵌套规则是怎样的？\n第二行补充",
+    "那改成按 workspace 分组吧",
+    "继续讨论多 type workspace 的侧栏逻辑",
+  ]);
+});
+
+test("isPlaceholderTitle flags echoes of noise but not real titles", () => {
+  for (const title of [null, "", "/compact", "Resume working.", "<chat-history-summary>", "\u200b"]) {
+    assert.equal(isPlaceholderTitle(title), true, String(title));
+  }
+  assert.equal(isPlaceholderTitle("Gitea：合并 PR #74"), false);
+});
+
+test("buildRecentFocusSource skips a low-signal first message when choosing the original task", () => {
+  const source = buildRecentFocusSource(["ok", "检查 Headscale 证书", "顺便升级 runner"]);
+  assert.match(source ?? "", /<original_task>\n检查 Headscale 证书\n/);
+  assert.ok(!(source ?? "").includes("- 检查 Headscale 证书"));
+});
+
+test("parseGeneratedTitle trims trailing period and truncates at a boundary", () => {
+  assert.equal(parseGeneratedTitle('{"title":"Gitea：合并 PR #74。"}', 40), "Gitea：合并 PR #74");
+  assert.equal(
+    parseGeneratedTitle('{"title":"Vaultwarden 1.33：排查浏览器扩展 2FA 登录失败"}', 26),
+    "Vaultwarden 1.33：排查浏览器扩展",
+  );
+  assert.equal(parseGeneratedTitle('{"title":"一二三四五六七八九十"}', 6), "一二三四五六");
 });

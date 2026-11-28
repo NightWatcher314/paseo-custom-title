@@ -12,7 +12,9 @@ import {
   buildRecentFocusSource,
   buildSourceText,
   deriveProvisionalTitle,
+  expandUserMessage,
   hasRepoTitleInstructions,
+  isPlaceholderTitle,
   ZERO_WIDTH_GUARD,
 } from "./server/prompt";
 import {
@@ -97,14 +99,11 @@ function extractUserMessagesFromTimeline(
     if (!item) {
       continue;
     }
-    if (item.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
-      promptMessages.push(item.text.trim());
-    } else if (
-      item.type === "tool_call" &&
-      typeof item.agentMessage?.text === "string" &&
-      item.agentMessage.text.trim()
-    ) {
-      promptMessages.push(item.agentMessage.text.trim());
+    // tool_call entries with agentMessage carry the prompt a parent agent sent to this one.
+    if (item.type === "user_message" && typeof item.text === "string") {
+      promptMessages.push(...expandUserMessage(item.text));
+    } else if (item.type === "tool_call" && typeof item.agentMessage?.text === "string") {
+      promptMessages.push(...expandUserMessage(item.agentMessage.text));
     }
   }
   return promptMessages;
@@ -215,7 +214,7 @@ async function resolveSourceTextForWorkspace(options: {
 
   for (const candidate of rankedAgents) {
     const candidateTitle = stripGuardAndTrim(candidate.title);
-    if (candidateTitle && !parseRenameTrigger(candidateTitle).matched) {
+    if (candidateTitle && !parseRenameTrigger(candidateTitle).matched && !isPlaceholderTitle(candidateTitle)) {
       return candidateTitle;
     }
   }
@@ -226,17 +225,17 @@ async function resolveSourceTextForWorkspace(options: {
   }
 
   const cleanFallback = stripGuardAndTrim(fallbackTitle);
-  if (cleanFallback && !parseRenameTrigger(cleanFallback).matched) {
+  if (cleanFallback && !parseRenameTrigger(cleanFallback).matched && !isPlaceholderTitle(cleanFallback)) {
     return cleanFallback;
   }
 
   const cleanWorkspaceTitle = stripGuardAndTrim(workspace.title);
-  if (cleanWorkspaceTitle && !parseRenameTrigger(cleanWorkspaceTitle).matched) {
+  if (cleanWorkspaceTitle && !parseRenameTrigger(cleanWorkspaceTitle).matched && !isPlaceholderTitle(cleanWorkspaceTitle)) {
     return cleanWorkspaceTitle;
   }
 
   const cleanWorkspaceName = stripGuardAndTrim(workspace.name);
-  if (cleanWorkspaceName && !parseRenameTrigger(cleanWorkspaceName).matched) {
+  if (cleanWorkspaceName && !parseRenameTrigger(cleanWorkspaceName).matched && !isPlaceholderTitle(cleanWorkspaceName)) {
     return cleanWorkspaceName;
   }
 
@@ -612,7 +611,10 @@ export default function contribute(server: PluginServerContext) {
       return request;
     }
 
-    const firstPrompt = request.firstAgentContext?.prompt;
+    const promptMessages = expandUserMessage(request.firstAgentContext?.prompt ?? "");
+    // A handoff block expands into several messages: title where it is heading now.
+    const firstPrompt =
+      promptMessages.length > 1 ? buildRecentFocusSource(promptMessages) : (promptMessages[0] ?? null);
     const attachmentNames = extractAttachmentNames(request.firstAgentContext);
     const sourceText = buildSourceText({ prompt: firstPrompt, attachmentNames });
     if (!sourceText) {
@@ -626,7 +628,8 @@ export default function contribute(server: PluginServerContext) {
       return request;
     }
 
-    const provisional = firstPrompt ? deriveProvisionalTitle(firstPrompt) : null;
+    const latestPrompt = promptMessages.at(-1);
+    const provisional = latestPrompt ? deriveProvisionalTitle(latestPrompt) : null;
     // Append a zero-width space so current.title !== promptTitle, preventing Paseo's
     // built-in WorkspaceAutoName from overwriting our custom title while still allowing
     // worktrees to auto-name their English git branch.
@@ -638,7 +641,7 @@ export default function contribute(server: PluginServerContext) {
       metadata: {
         ...(request.metadata ?? {}),
         [PENDING_META_KEY]: {
-          sourceText: sourceText.slice(0, 2000),
+          sourceText,
           placeholderTitle: guardedTitle ?? null,
           cwd: targetCwd,
         },
@@ -711,16 +714,23 @@ export default function contribute(server: PluginServerContext) {
       return;
     }
 
+    const agentTitle = stripGuardAndTrim(agent.title);
     const promptText =
-      (await readUserPromptFromAgent(paseo, agent.id)) ?? agent.title?.trim() ?? null;
+      (await readUserPromptFromAgent(paseo, agent.id)) ??
+      (agentTitle && !isPlaceholderTitle(agentTitle) ? agentTitle : null);
     if (!promptText) {
       return;
     }
 
     const provisional = deriveProvisionalTitle(promptText);
     const currentTitle = workspace.title?.trim() || null;
-    // Only auto-name empty/untitled workspaces (title is null, or still equal to raw first-line prompt)
-    if (currentTitle && currentTitle !== provisional) {
+    // Only auto-name untitled workspaces: no title, the raw first-line prompt, or a placeholder
+    // echo such as a slash command or handoff block. Leave rename triggers to their own path.
+    const untitled =
+      !currentTitle ||
+      currentTitle === provisional ||
+      (isPlaceholderTitle(currentTitle) && !parseRenameTrigger(currentTitle).matched);
+    if (!untitled) {
       return;
     }
 
