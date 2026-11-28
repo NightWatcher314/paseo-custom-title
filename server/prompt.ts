@@ -37,6 +37,52 @@ export function buildSourceText(input: {
   return parts.length > 0 ? parts.join("\n\n") : null;
 }
 
+const MAX_ORIGINAL_TASK_CHARS = 500;
+const MAX_RECENT_FOCUS_MESSAGES = 4;
+const ACK_MESSAGE_PATTERN =
+  /^(?:继续|好的?|行|可以|嗯+|对|是的?|没问题|收到|确认|同意|开始|ok(?:ay)?|yes|y|yep|sure|go(?:on)?|continue|proceed|lgtm|thanks?|thx|谢谢)+(?:的|吧|啊|呀|了|呢)?$/i;
+
+/**
+ * True for acknowledgement-style messages ("继续", "ok 的", "go on") and slash
+ * commands that carry no topic signal for a title.
+ */
+export function isLowSignalMessage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.startsWith("/")) {
+    return true;
+  }
+  const compact = trimmed.replace(/[\s\p{P}\p{S}]+/gu, "");
+  return compact.length < 2 || ACK_MESSAGE_PATTERN.test(compact);
+}
+
+/**
+ * Build retitle source material that favors the latest user messages while
+ * keeping a short excerpt of the original task as background.
+ * `messages` are user messages in chronological order; the first one is the original task.
+ */
+export function buildRecentFocusSource(messages: readonly string[]): string | null {
+  const cleaned = messages.map((m) => m.trim()).filter(Boolean);
+  if (cleaned.length === 0) {
+    return null;
+  }
+  const [original, ...rest] = cleaned;
+  const recent = rest.filter((m) => !isLowSignalMessage(m)).slice(-MAX_RECENT_FOCUS_MESSAGES);
+  if (recent.length === 0) {
+    return original.slice(0, MAX_SOURCE_PROMPT_CHARS);
+  }
+  const originalBlock = original.slice(0, MAX_ORIGINAL_TASK_CHARS);
+  const recentBudget = MAX_SOURCE_PROMPT_CHARS - originalBlock.length - 80;
+  const perMessage = Math.max(200, Math.floor(recentBudget / recent.length));
+  return [
+    "<original_task>",
+    originalBlock,
+    "</original_task>",
+    "<recent_focus>",
+    recent.map((m) => `- ${m.slice(0, perMessage)}`).join("\n"),
+    "</recent_focus>",
+  ].join("\n");
+}
+
 export function buildTitlePrompt(options: {
   instructions: string;
   maxLength: number;
@@ -52,6 +98,13 @@ export function buildTitlePrompt(options: {
     options.instructions.trim(),
     `Hard limit: at most ${options.maxLength} characters, single line, no surrounding quotes or markdown formatting.`,
   ];
+
+  if (options.sourceText.includes("<recent_focus>")) {
+    lines.push(
+      "",
+      "The source contains <original_task> and <recent_focus>. The conversation may have shifted: title what the user is working on now (recent_focus, latest last); use original_task only as background context.",
+    );
+  }
 
   const trimmedHint = options.hint?.trim();
   if (trimmedHint) {

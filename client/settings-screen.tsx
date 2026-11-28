@@ -107,7 +107,10 @@ function SettingsControls({
   );
 
   const saveBoolean = useCallback(
-    (key: "enabled" | "respectRepoPaseoJson" | "autoNameEmptyWorkspace", value: boolean) => {
+    (
+      key: "enabled" | "respectRepoPaseoJson" | "autoNameEmptyWorkspace" | "retitleFocusRecent",
+      value: boolean,
+    ) => {
       setSavedNotice(null);
       void settings.save({ ...settings.values, [key]: value }, settings.revision);
     },
@@ -207,6 +210,13 @@ function SettingsControls({
             value={settings.values.autoNameEmptyWorkspace}
             disabled={settings.saving}
             onValueChange={(v) => saveBoolean("autoNameEmptyWorkspace", v)}
+          />
+          <SettingsSwitch
+            label="Retitle from recent messages"
+            hint="When regenerating a title (/retitle, /ai, Command Center), title the latest user messages and use the first message only as background. Turn off to title from the start of the conversation."
+            value={settings.values.retitleFocusRecent}
+            disabled={settings.saving}
+            onValueChange={(v) => saveBoolean("retitleFocusRecent", v)}
           />
         </SettingsCard>
       </SettingsSection>

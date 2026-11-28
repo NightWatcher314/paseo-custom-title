@@ -9,6 +9,7 @@ import {
 import { defaultTitleSettings, titleSettings, type TitleSettingsValues } from "./shared/settings";
 import { resolveMetadataModels } from "./server/model-resolver";
 import {
+  buildRecentFocusSource,
   buildSourceText,
   deriveProvisionalTitle,
   hasRepoTitleInstructions,
@@ -135,17 +136,58 @@ async function readUserPromptFromAgent(paseo: PaseoApi, agentId: string): Promis
   return null;
 }
 
+/**
+ * Retitle source that favors where the conversation is now: the first user message
+ * as background plus the latest user messages from the tail turns.
+ */
+async function readRecentFocusSourceFromAgent(
+  paseo: PaseoApi,
+  agentId: string,
+): Promise<string | null> {
+  const timelineHandle = paseo.agents.ref(agentId).timeline;
+  const readMessages = async (options: {
+    direction: "after" | "tail";
+    limit: number;
+    wholeTurns?: boolean;
+  }): Promise<string[]> => {
+    try {
+      const timeline = await timelineHandle.refetch(options);
+      return extractUserMessagesFromTimeline(timeline.entries);
+    } catch (error) {
+      console.warn(
+        `[paseo-custom-title] failed to read agent timeline (${options.direction}):`,
+        error,
+      );
+      return [];
+    }
+  };
+
+  const [head, tail] = await Promise.all([
+    readMessages({ direction: "after", limit: 30 }),
+    readMessages({ direction: "tail", limit: 12, wholeTurns: true }),
+  ]);
+  const first = head[0] ?? tail[0];
+  if (!first) {
+    return null;
+  }
+  // Drop the tail copy of the first message when the conversation is short.
+  const recent = tail[0] === first ? tail.slice(1) : tail;
+  return buildRecentFocusSource([first, ...recent]);
+}
+
 async function resolveSourceTextForWorkspace(options: {
   paseo: PaseoApi;
   workspace: WorkspaceLike;
   agentId?: string | null;
   hint?: string | null;
   fallbackTitle?: string | null;
+  focusRecent?: boolean;
 }): Promise<string | null> {
-  const { paseo, workspace, agentId, hint, fallbackTitle } = options;
+  const { paseo, workspace, agentId, hint, fallbackTitle, focusRecent = false } = options;
+  const readAgentSource = focusRecent ? readRecentFocusSourceFromAgent : readUserPromptFromAgent;
 
   if (agentId) {
-    const direct = await readUserPromptFromAgent(paseo, agentId);
+    const direct = await readAgentSource(paseo, agentId);
     if (direct) {
       return direct;
     }
@@ -165,7 +207,7 @@ async function resolveSourceTextForWorkspace(options: {
     if (candidate.id === agentId) {
       continue;
     }
-    const text = await readUserPromptFromAgent(paseo, candidate.id);
+    const text = await readAgentSource(paseo, candidate.id);
     if (text) {
       return text;
     }
@@ -360,12 +402,14 @@ export default function contribute(server: PluginServerContext) {
       return { title: null, provider: null, error: "Workspace directory is unavailable." };
     }
 
+    const cfg = await readCurrentSettings();
     const sourceText = await resolveSourceTextForWorkspace({
       paseo,
       workspace,
       agentId,
       hint,
       fallbackTitle: restoreTitleOnError ?? lastNonTriggerTitle.get(workspaceId) ?? null,
+      focusRecent: cfg.retitleFocusRecent,
     });
 
     if (!sourceText) {

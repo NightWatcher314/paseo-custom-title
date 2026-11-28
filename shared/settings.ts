@@ -22,6 +22,7 @@ export const titleSettingsSchema = z.object({
     .default(DEFAULT_MAX_LENGTH),
   respectRepoPaseoJson: z.boolean().default(true),
   autoNameEmptyWorkspace: z.boolean().default(true),
+  retitleFocusRecent: z.boolean().default(true),
 });
 
 export type TitleSettingsValues = z.output<typeof titleSettingsSchema>;

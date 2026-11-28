@@ -5,10 +5,12 @@ import { join } from "node:path";
 import test from "node:test";
 import { resolveMetadataCandidatesFromData } from "../server/model-resolver";
 import {
+  buildRecentFocusSource,
   buildSourceText,
   buildTitlePrompt,
   deriveProvisionalTitle,
   hasRepoTitleInstructions,
+  isLowSignalMessage,
   parseGeneratedTitle,
   ZERO_WIDTH_GUARD,
 } from "../server/prompt";
@@ -204,4 +206,40 @@ test("pickPreferredWorkspaceAgents prioritizes active root agents and includes a
     ranked.map((a) => a.id),
     ["ag_active_root", "ag_active_child", "ag_archived_root"],
   );
+});
+
+test("isLowSignalMessage filters acknowledgements and slash commands", () => {
+  for (const text of ["继续", "ok 的", "好的！", "go on", "LGTM", "/retitle 修复", "  ", "嗯嗯"]) {
+    assert.equal(isLowSignalMessage(text), true, text);
+  }
+  for (const text of ["修复登录鉴权", "改成读最近消息", "fix the build", "可以把超时改成 30 秒"]) {
+    assert.equal(isLowSignalMessage(text), false, text);
+  }
+});
+
+test("buildRecentFocusSource keeps original as background and recent non-trivial messages", () => {
+  const source = buildRecentFocusSource([
+    "检查 Headscale DERP 证书",
+    "继续",
+    "顺便把 Gitea runner 也升级一下",
+    "ok",
+    "runner 升级后 CI 挂了，排查一下",
+  ]);
+  assert.ok(source);
+  assert.match(source, /<original_task>\n检查 Headscale DERP 证书\n<\/original_task>/);
+  assert.ok(source.includes("- 顺便把 Gitea runner 也升级一下\n- runner 升级后 CI 挂了，排查一下"));
+  assert.ok(!source.includes("- 继续"));
+  assert.ok(source.length <= 3000);
+
+  const prompt = buildTitlePrompt({ instructions: "x", maxLength: 40, sourceText: source });
+  assert.ok(prompt.includes("title what the user is working on now"));
+});
+
+test("buildRecentFocusSource falls back to the first message without recent signal", () => {
+  assert.equal(buildRecentFocusSource(["修复鉴权", "继续", "ok"]), "修复鉴权");
+  assert.equal(buildRecentFocusSource([]), null);
+  const long = buildRecentFocusSource(["a".repeat(5000), "b".repeat(5000)]);
+  assert.ok(long && long.length <= 3000);
+  const prompt = buildTitlePrompt({ instructions: "x", maxLength: 40, sourceText: "修复鉴权" });
+  assert.ok(!prompt.includes("recent_focus"));
 });
