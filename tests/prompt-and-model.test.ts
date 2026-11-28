@@ -19,6 +19,12 @@ import {
   parseRetitleRequestMetadata,
   pickPreferredWorkspaceAgents,
 } from "../server/retitle-trigger";
+import {
+  DEFAULT_TITLE_INSTRUCTIONS,
+  defaultTitleSettings,
+  LEGACY_DEFAULT_TITLE_INSTRUCTIONS,
+  titleSettingsSchema,
+} from "../shared/settings";
 
 test("deriveProvisionalTitle takes first non-empty line and clamps to 60 chars", () => {
   assert.equal(deriveProvisionalTitle("\n  \n  修复   登录鉴权 bug \n第二行"), "修复 登录鉴权 bug");
@@ -242,4 +248,14 @@ test("buildRecentFocusSource falls back to the first message without recent sign
   assert.ok(long && long.length <= 3000);
   const prompt = buildTitlePrompt({ instructions: "x", maxLength: 40, sourceText: "修复鉴权" });
   assert.ok(!prompt.includes("recent_focus"));
+});
+
+test("title settings migrate the legacy default prompt and keep custom prompts", () => {
+  assert.equal(defaultTitleSettings().promptInstructions, DEFAULT_TITLE_INSTRUCTIONS);
+  assert.equal(
+    titleSettingsSchema.parse({ promptInstructions: LEGACY_DEFAULT_TITLE_INSTRUCTIONS }).promptInstructions,
+    DEFAULT_TITLE_INSTRUCTIONS,
+  );
+  assert.equal(titleSettingsSchema.parse({ promptInstructions: "自定义风格" }).promptInstructions, "自定义风格");
+  assert.ok(DEFAULT_TITLE_INSTRUCTIONS.length <= 2000);
 });
