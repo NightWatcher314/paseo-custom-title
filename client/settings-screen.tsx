@@ -108,7 +108,12 @@ function SettingsControls({
 
   const saveBoolean = useCallback(
     (
-      key: "enabled" | "respectRepoPaseoJson" | "autoNameEmptyWorkspace" | "retitleFocusRecent",
+      key:
+        | "enabled"
+        | "respectRepoPaseoJson"
+        | "autoNameEmptyWorkspace"
+        | "retitleFocusRecent"
+        | "renameAgentTab",
       value: boolean,
     ) => {
       setSavedNotice(null);
@@ -217,6 +222,13 @@ function SettingsControls({
             value={settings.values.retitleFocusRecent}
             disabled={settings.saving}
             onValueChange={(v) => saveBoolean("retitleFocusRecent", v)}
+          />
+          <SettingsSwitch
+            label="Rename the agent Tab too"
+            hint="When a workspace has exactly one agent, give its Tab the same generated title. Workspaces with several agents keep their Tab titles."
+            value={settings.values.renameAgentTab}
+            disabled={settings.saving}
+            onValueChange={(v) => saveBoolean("renameAgentTab", v)}
           />
         </SettingsCard>
       </SettingsSection>

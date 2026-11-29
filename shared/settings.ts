@@ -35,6 +35,7 @@ export const titleSettingsSchema = z.object({
   respectRepoPaseoJson: z.boolean().default(true),
   autoNameEmptyWorkspace: z.boolean().default(true),
   retitleFocusRecent: z.boolean().default(true),
+  renameAgentTab: z.boolean().default(true),
 });
 
 export type TitleSettingsValues = z.output<typeof titleSettingsSchema>;

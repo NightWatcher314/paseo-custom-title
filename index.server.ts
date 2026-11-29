@@ -28,6 +28,7 @@ import {
   type TimelineFetch,
 } from "./server/source";
 import { generateCustomTitle, INTERNAL_META_KEY } from "./server/title-generator";
+import { pickSoleTabAgent, renameAgent } from "./server/agent-rename";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -295,6 +296,9 @@ export default function contribute(server: PluginServerContext) {
 
       await wsRef.setTitle(result.title);
       lastNonTriggerTitle.set(workspaceId, result.title);
+      if (cfg.renameAgentTab) {
+        await mirrorTitleToSoleAgent(paseo, workspaceId, result.title);
+      }
       await wsRef
         .setMetadata({
           ...(clearPending ? { [PENDING_META_KEY]: null } : {}),
@@ -308,6 +312,31 @@ export default function contribute(server: PluginServerContext) {
       return result;
     } finally {
       setInFlight(workspaceId, false);
+    }
+  }
+
+  async function mirrorTitleToSoleAgent(
+    paseo: PaseoApi,
+    workspaceId: string,
+    title: string,
+  ): Promise<void> {
+    try {
+      const agentsResult = await paseo.agents.list({ page: { limit: 200 } });
+      const ranked = pickPreferredWorkspaceAgents(
+        (agentsResult?.entries ?? []).map((entry) => entry.agent),
+        workspaceId,
+        INTERNAL_META_KEY,
+      );
+      const agent = pickSoleTabAgent(ranked);
+      if (!agent || stripGuardAndTrim(agent.title) === title) {
+        return;
+      }
+      const via = await renameAgent(paseo, agent.id, title);
+      console.log(
+        `[paseo-custom-title] agent=${agent.id} tab title=${JSON.stringify(title)} via=${via}`,
+      );
+    } catch (error) {
+      console.warn("[paseo-custom-title] failed to rename agent tab:", error);
     }
   }
 
